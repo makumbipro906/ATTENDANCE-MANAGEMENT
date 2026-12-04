@@ -1,4 +1,4 @@
-import "server-only";
+npm run import "server-only";
 
 import {createHash, randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual} from "node:crypto";
 
