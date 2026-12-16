@@ -2,7 +2,7 @@ import {connection} from "next/server";
 import {randomUUID} from "node:crypto";
 import {z} from "zod";
 
-import {getDatabase, withPostgresTransaction} from "@/lib/server/database";
+import {getDatabase, withPrismaTransaction} from "@/lib/server/database";
 
 const createRoleSchema = z.object({
     name: z.string().trim().min(2).max(100),
@@ -92,7 +92,7 @@ export async function POST(request: Request) {
 
     const id = randomUUID();
     try {
-        await withPostgresTransaction(async (database) => {
+        await withPrismaTransaction(async (database) => {
             await database.prepare("INSERT INTO roles (id, name) VALUES (?, ?)").run(id, parsed.data.name);
             await database.prepare(
                 `INSERT INTO audit_log (id, actor_type, action, entity_type, entity_id, details)
@@ -127,7 +127,7 @@ export async function PUT(request: Request) {
     }
 
     try {
-        const found = await withPostgresTransaction(async (database) => {
+        const found = await withPrismaTransaction(async (database) => {
             const role = await database.prepare("SELECT name FROM roles WHERE id = ?").get(roleId) as {name: string} | undefined;
             if (!role) return false;
             if (update.kind === "rename") {
@@ -178,7 +178,7 @@ export async function DELETE(request: Request) {
     }
 
     try {
-        const result = await withPostgresTransaction(async (database) => {
+        const result = await withPrismaTransaction(async (database) => {
             const role = await database.prepare("SELECT name FROM roles WHERE id = ?").get(parsed.data.id) as {name: string} | undefined;
             if (!role) return {status: "missing" as const};
             const assigned = await database.prepare(

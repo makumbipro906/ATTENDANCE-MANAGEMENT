@@ -3,7 +3,7 @@ import {cookies} from "next/headers";
 import {randomUUID} from "node:crypto";
 import {z} from "zod";
 
-import {getDatabase, withPostgresTransaction} from "@/lib/server/database";
+import {getDatabase, withPrismaTransaction} from "@/lib/server/database";
 import {
     getStaffSession,
     hashPassword,
@@ -91,7 +91,7 @@ export async function PUT(request: Request) {
             passwordHash = await hashPassword(value.newPassword);
         }
 
-        await withPostgresTransaction(async (database) => {
+        await withPrismaTransaction(async (database) => {
             await database.prepare(
                 `UPDATE staff_users
                  SET first_name = ?, last_name = ?, email = ?, phone = ?,

@@ -1,7 +1,7 @@
 import {connection} from "next/server";
 import {z} from "zod";
 
-import {query} from "@/lib/server/database";
+import {execute, query} from "@/lib/server/database";
 
 const profileSchema = z.object({
     firstName: z.string().trim().max(100),
@@ -81,7 +81,7 @@ export async function PUT(request: Request) {
     }
 
     try {
-        await query(
+        await execute(
             `INSERT INTO staff_profiles
                 (identity_id, email, first_name, last_name, phone, username, signature_data, signature_mime, signature_file_name)
              VALUES (?,?,?,?,?,?,?,?,?)

@@ -2,7 +2,7 @@ import "server-only";
 
 import {createHash, randomBytes, randomUUID, timingSafeEqual} from "node:crypto";
 
-import {getDatabase, withPostgresTransaction} from "@/lib/server/database";
+import {getDatabase, withPrismaTransaction} from "@/lib/server/database";
 
 export const GITHUB_OAUTH_STATE_COOKIE = "orchid_github_oauth_state";
 export const GITHUB_OAUTH_STATE_MAX_AGE_SECONDS = 10 * 60;
@@ -83,7 +83,7 @@ export async function createGithubOAuthState(
     }
     const state = randomBytes(32).toString("base64url");
     const expiresAt = new Date(Date.now() + GITHUB_OAUTH_STATE_MAX_AGE_SECONDS * 1000).toISOString();
-    await withPostgresTransaction(async (database) => {
+    await withPrismaTransaction(async (database) => {
         await database.prepare("DELETE FROM github_oauth_states WHERE expires_at <= CURRENT_TIMESTAMP").run();
         await database.prepare(
             `INSERT INTO github_oauth_states (state_hash, purpose, staff_user_id, return_to, expires_at)
@@ -145,7 +145,7 @@ export async function getGithubUserId(accessToken: string) {
 }
 
 export async function linkGithubUser(staffUserId: string, githubUserId: string) {
-    await withPostgresTransaction(async (database) => {
+    await withPrismaTransaction(async (database) => {
         const account = await database.prepare(
             `UPDATE staff_users
              SET github_user_id = ?

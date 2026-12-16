@@ -2,7 +2,7 @@ import {connection} from "next/server";
 import {z} from "zod";
 import {randomUUID} from "node:crypto";
 
-import {query, type SQLInputValue, withPostgresTransaction, type PostgresDatabase} from "@/lib/server/database";
+import {query, type SQLInputValue, withPrismaTransaction, type PrismaDatabase} from "@/lib/server/database";
 import {getSchoolSettings} from "@/lib/server/school-settings";
 
 const guardianSchema = z.object({
@@ -95,7 +95,7 @@ function valuesForStudent(student: StudentValues): SQLInputValue[] {
     ];
 }
 
-async function syncStudentRelations(database: PostgresDatabase, studentId: string, student: StudentValues) {
+async function syncStudentRelations(database: PrismaDatabase, studentId: string, student: StudentValues) {
     const term = await database.prepare(
         "SELECT t.id FROM terms t JOIN school_years y ON y.id = t.school_year_id WHERE y.year = ? AND t.name = ?",
     ).get(Number(student.academicYear), student.term) as {id: string} | undefined;
@@ -194,7 +194,7 @@ export async function POST(request: Request) {
         const columns = "admission_number, full_name, date_of_birth, gender, student_phone, status";
         const id = randomUUID();
         const placeholders = valuesForStudent(parsed.data).map(() => "?").join(", ");
-        const row = await withPostgresTransaction(async (database) => {
+        const row = await withPrismaTransaction(async (database) => {
             await database.prepare(
                 `INSERT INTO students (id, ${columns}) VALUES (?, ${placeholders})`,
             ).run(id, ...valuesForStudent(parsed.data));
@@ -226,7 +226,7 @@ export async function PUT(request: Request) {
         }
         const fields = `admission_number=?, full_name=?, date_of_birth=?, gender=?, student_phone=?,
             status=?, updated_at=CURRENT_TIMESTAMP`;
-        const row = await withPostgresTransaction(async (database) => {
+        const row = await withPrismaTransaction(async (database) => {
             await database.prepare(
                 `UPDATE students SET ${fields} WHERE id=?`,
             ).run(...valuesForStudent(parsed.data), studentId);
@@ -267,7 +267,7 @@ export async function PATCH(request: Request) {
     } else return Response.json({error: "Choose a valid student update."}, {status: 400});
 
     try {
-        const row = await withPostgresTransaction(async (database) => {
+        const row = await withPrismaTransaction(async (database) => {
             const result = await database.prepare(sql).run(...values);
             if (result.changes === 0) return null;
             if (action === "biometrics" && typeof recorded === "boolean") {
@@ -300,7 +300,7 @@ export async function DELETE(request: Request) {
     if (!payload?.id || !/^[0-9a-f-]{36}$/i.test(payload.id)) return Response.json({error: "A valid student id is required."}, {status: 400});
     const studentId = payload.id;
     try {
-        const deleted = await withPostgresTransaction(async (database) => {
+        const deleted = await withPrismaTransaction(async (database) => {
             const guardianIds = await database.prepare(
                 "SELECT guardian_id FROM student_guardians WHERE student_id = ?",
             ).all(studentId) as {guardian_id: string}[];

@@ -3,7 +3,7 @@ import {cookies} from "next/headers";
 import {randomUUID} from "node:crypto";
 import {z} from "zod";
 
-import {getDatabase, withPostgresTransaction, type PostgresDatabase} from "@/lib/server/database";
+import {getDatabase, withPrismaTransaction, type PrismaDatabase} from "@/lib/server/database";
 import {getStaffSession, hashPassword, issueStaffLoginOtp, STAFF_SESSION_COOKIE} from "@/lib/server/staff-auth";
 
 const staffUserSchema = z.object({
@@ -71,7 +71,7 @@ async function readStaffUsers() {
     };
 }
 
-async function writeRoleAssignments(database: PostgresDatabase, staffUserId: string, roleIds: string[]) {
+async function writeRoleAssignments(database: PrismaDatabase, staffUserId: string, roleIds: string[]) {
     const uniqueRoleIds = [...new Set(roleIds)];
     if (uniqueRoleIds.length) {
         const placeholders = uniqueRoleIds.map(() => "?").join(", ");
@@ -141,7 +141,7 @@ export async function POST(request: Request) {
     const id = randomUUID();
 
     try {
-        await withPostgresTransaction(async (database) => {
+        await withPrismaTransaction(async (database) => {
             await database.prepare(
                 `INSERT INTO staff_users (id, username, email, first_name, last_name, phone, password_hash)
                  VALUES (?, ?, ?, ?, ?, ?, NULL)`,
@@ -156,7 +156,7 @@ export async function POST(request: Request) {
         return Response.json((await readStaffUsers()).users.find((item) => item.id === id), {status: 201});
     } catch (error) {
         if (error instanceof Error && ["OTP_NOT_CONFIGURED", "OTP_PHONE_MISSING", "OTP_DELIVERY_FAILED"].includes(error.message)) {
-            await withPostgresTransaction(async (database) => {
+            await withPrismaTransaction(async (database) => {
                 await database.prepare("DELETE FROM staff_users WHERE id = ?").run(id);
                 await database.prepare("DELETE FROM audit_log WHERE entity_type = 'staff_user' AND entity_id = ? AND action = 'staff_user.created'")
                     .run(id);
@@ -199,7 +199,7 @@ export async function PUT(request: Request) {
 
     try {
         const passwordHash = user.password ? await hashPassword(user.password) : null;
-        const updated = await withPostgresTransaction(async (database) => {
+        const updated = await withPrismaTransaction(async (database) => {
             const result = await database.prepare(
                 `UPDATE staff_users SET username = ?, email = ?, first_name = ?, last_name = ?, phone = ?,
                  password_hash = COALESCE(?, password_hash)
@@ -238,7 +238,7 @@ export async function PATCH(request: Request) {
     const {id, active} = parsed.data;
 
     try {
-        const updated = await withPostgresTransaction(async (database) => {
+        const updated = await withPrismaTransaction(async (database) => {
             const result = await database.prepare("UPDATE staff_users SET active = ? WHERE id = ?").run(Number(active), id);
             if (Number(result.changes) === 0) return false;
             if (!active) await database.prepare("DELETE FROM staff_sessions WHERE staff_user_id = ?").run(id);

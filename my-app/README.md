@@ -37,9 +37,9 @@ The app uses a relational PostgreSQL schema for academic years, terms, classes, 
 
 ### Configure Supabase PostgreSQL
 
-1. Create a Supabase project, then copy its PostgreSQL connection string from **Project Settings → Database → Connection string**. For a serverless host such as Vercel, use Supabase's **Transaction pooler** connection string and port. Set it as `DATABASE_URL` in the server environment (or in the ignored `.env.local` for local development); replace the password placeholder, URL-encode special characters in the password, and include `sslmode=verify-full`. Keep this value private and never use a `NEXT_PUBLIC_` prefix.
-2. Set `DATABASE_POOL_MAX=1` for serverless deployments such as Vercel; each serverless instance gets its own pool. You can use a larger value for local development. The app supplies Supabase's bundled root CA directly to the PostgreSQL driver and verifies the server certificate and hostname. The CA file and migration SQL are explicitly included in Next.js server output tracing for deployment. Run `npm install` and `npm run dev`; the app creates its PostgreSQL tables, indexes, view, and permission catalog automatically on first database access. Add years, terms, classes, streams, and sections under School Settings before enrolling students.
-3. Keep Supabase credentials server-side. The app connects directly to Supabase PostgreSQL with the Node.js `pg` driver; it does not use Supabase Auth or the browser-facing Supabase API.
+1. Create a Supabase project, then copy its PostgreSQL connection strings from **Project Settings → Database → Connection string**. Set the **Transaction pooler** URI as `DATABASE_URL` and a direct PostgreSQL URI as `DIRECT_URL` in the server environment (or the ignored `.env.local` for local development). Replace the password placeholder, URL-encode special characters, and use `sslmode=verify-full`; `DIRECT_URL` also needs the bundled CA path shown in `.env.example`. Keep both values private and never use a `NEXT_PUBLIC_` prefix.
+2. Set `DATABASE_POOL_MAX=1` for serverless deployments such as Vercel; each Prisma Client instance uses that value as its connection limit. You can use a larger value for local development. Prisma Client verifies the server certificate and hostname using Supabase's bundled root CA. The CA file and migration SQL are explicitly included in Next.js server output tracing for deployment. Run `npm install` and `npm run dev`; Prisma Client applies the SQL schema migrations and seeds the permission catalog on first database access. Add years, terms, classes, streams, and sections under School Settings before enrolling students.
+3. Keep Supabase credentials server-side. Prisma Client is the app's only PostgreSQL connection provider; existing parameterized SQL and interactive transactions run through Prisma Client's raw-query APIs. The app does not use Supabase Auth or the browser-facing Supabase API.
 4. Register each device in `devices`, add its device-user-to-student mappings in `device_user_mappings`, and ensure its timezone is correct. Student placements and guardians are linked through `student_enrollments`, `streams`, `sections`, `student_guardians`, and `guardians`.
 5. Configure the device adapter to POST the normalized event JSON shown below to `/api/device-events` over HTTPS with the `x-device-token` header. This is an application integration contract, not a claim that every Hikvision model can send this format directly.
 6. Configure Yoola SMS using server-only `SMS_PROVIDER_URL`, `SMS_PROVIDER_TOKEN`, and an approved `SMS_PROVIDER_SENDER` in `.env.local`. The API key is sent only from server routes to Yoola's HTTPS REST API; it is never sent to the browser. New-user activation OTPs, password-recovery OTPs, and attendance notifications use this integration. Normal active-user sign-in uses the permanent password. Schedule POST requests to `/api/internal/sms/dispatch` with the `x-sms-dispatch-token` header; store that token in the scheduler's secret settings. Five delivery attempts are made with exponential backoff.
@@ -69,6 +69,7 @@ The project is an npm workspace. Push the repository to a Git provider, import i
 Add these as Vercel **Production** environment variables (do not use `NEXT_PUBLIC_` prefixes):
 
 - `DATABASE_URL` — Supabase **Transaction pooler** URI with `sslmode=verify-full`.
+- `DIRECT_URL` — direct PostgreSQL URI with `sslmode=verify-full` and the bundled CA path.
 - `DATABASE_POOL_MAX` — `1`.
 - `SMS_PROVIDER_URL`, `SMS_PROVIDER_TOKEN`, `SMS_PROVIDER_SENDER`, and `SMS_DISPATCH_TOKEN` — copy the working server-side SMS settings from your local environment into Vercel's encrypted environment-variable settings.
 - `DEVICE_WEBHOOK_TOKEN` — required only when connecting an attendance device.
@@ -80,14 +81,14 @@ To enable automatic deployments, import the private GitHub repository through Ve
 
 ### Deploy to Netlify
 
-Netlify runs Next.js proxy code as an Edge Function, where the Node.js PostgreSQL driver and the filesystem are unavailable. The proxy therefore stays free of Node-only modules and asks the `/api/internal/proxy-auth` route for the caller's session and setup state, so the same code deploys to Vercel and Netlify.
+Netlify runs Next.js proxy code as an Edge Function, where Prisma Client and the filesystem are unavailable. The proxy therefore stays free of Node-only modules and asks the `/api/internal/proxy-auth` route for the caller's session and setup state, so the same code deploys to Vercel and Netlify.
 
 This repository is an npm workspace, so Netlify needs two settings:
 
 - **Base directory** — leave it unset (the repository root), so dependency installation and the build command run where the root `package-lock.json` lives.
 - **Package directory** — set it to `my-app`, so Netlify reads `my-app/netlify.toml`. All paths in that file are relative to the base directory.
 
-`my-app/netlify.toml` sets the build command to `npm run build`, pins Node.js to the 22.x line, and sets `DATABASE_POOL_MAX` to `1`. Add the same environment variables as for Vercel (`DATABASE_URL`, `DATABASE_POOL_MAX`, the SMS settings, `DEVICE_WEBHOOK_TOKEN`, and the optional GitHub OAuth values) in **Site configuration → Environment variables**. After deployment, check `https://<your-domain>/api/health`.
+`my-app/netlify.toml` sets the build command to `npm run build`, pins Node.js to the 22.x line, and sets `DATABASE_POOL_MAX` to `1`. Add the same environment variables as for Vercel (`DATABASE_URL`, `DIRECT_URL`, `DATABASE_POOL_MAX`, the SMS settings, `DEVICE_WEBHOOK_TOKEN`, and the optional GitHub OAuth values) in **Site configuration → Environment variables**. After deployment, check `https://<your-domain>/api/health`.
 
 ### GitHub developer workflows
 
@@ -105,7 +106,7 @@ The SMS dispatch route currently accepts authenticated **POST** requests. Vercel
 
 ### How Supabase works with this system
 
-Supabase hosts the PostgreSQL database; the Next.js server connects to its Transaction pooler using `pg`. The browser never connects directly to the database: it calls the app's server routes, which read and write PostgreSQL. Supabase Auth is not used—the app stores its own staff accounts and hashed passwords in PostgreSQL, and sends one-time codes through the configured SMS provider. Vercel runs the web/server code, while Supabase keeps the data independently, so redeploying the app does not erase database records.
+Supabase hosts the PostgreSQL database; the Next.js server connects through Prisma Client. The browser never connects directly to the database: it calls the app's server routes, which read and write PostgreSQL. Supabase Auth is not used—the app stores its own staff accounts and hashed passwords in PostgreSQL, and sends one-time codes through the configured SMS provider. Vercel runs the web/server code, while Supabase keeps the data independently, so redeploying the app does not erase database records.
 
 ### Database backups
 
