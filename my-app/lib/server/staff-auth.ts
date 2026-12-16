@@ -2,7 +2,7 @@ import "server-only";
 
 import {createHash, randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual} from "node:crypto";
 
-import {getDatabase, withPostgresTransaction} from "@/lib/server/database";
+import {getDatabase, withPrismaTransaction} from "@/lib/server/database";
 import {SYSTEM_PERMISSIONS, type SystemPermissionKey} from "@/lib/system-permissions";
 import {isYoolaSmsConfigured, sendYoolaSms} from "@/lib/server/yoola-sms";
 
@@ -189,7 +189,7 @@ export async function issueStaffLoginOtp(
     const codeHash = await hashPassword(code);
     const now = new Date();
     const expiresAt = new Date(now.getTime() + LOGIN_OTP_LIFETIME_MS).toISOString();
-    await withPostgresTransaction(async (transaction) => {
+    await withPrismaTransaction(async (transaction) => {
         await transaction.prepare("DELETE FROM staff_login_otps WHERE staff_user_id = ?").run(staffUserId);
         await transaction.prepare(
             `INSERT INTO staff_login_otps (id, staff_user_id, code_hash, purpose, attempts, expires_at, last_sent_at)
@@ -254,7 +254,7 @@ export async function resendStaffLoginOtp(username: string, challengeId: string,
 }
 
 export async function verifyStaffLoginOtp(challengeId: string, code: string) {
-    const challenge = await withPostgresTransaction(async (transaction) => {
+    const challenge = await withPrismaTransaction(async (transaction) => {
         const found = await transaction.prepare(
             "SELECT id, staff_user_id, code_hash, attempts, expires_at FROM staff_login_otps WHERE id = ? AND purpose = 'login'",
         ).get(challengeId) as {
@@ -269,7 +269,7 @@ export async function verifyStaffLoginOtp(challengeId: string, code: string) {
 
     const token = randomBytes(32).toString("base64url");
     const expiresAt = new Date(Date.now() + STAFF_SESSION_MAX_AGE_SECONDS * 1000).toISOString();
-    const completed = await withPostgresTransaction(async (transaction) => {
+    const completed = await withPrismaTransaction(async (transaction) => {
         const removed = await transaction.prepare("DELETE FROM staff_login_otps WHERE id = ? AND code_hash = ?")
             .run(challengeId, challenge.code_hash);
         if (Number(removed.changes) !== 1) return false;
@@ -287,7 +287,7 @@ async function verifyOtpForPasswordSetup(
     code: string,
     purpose: "activation" | "password_reset",
 ) {
-    const challenge = await withPostgresTransaction(async (transaction) => {
+    const challenge = await withPrismaTransaction(async (transaction) => {
         const found = await transaction.prepare(
             `SELECT id, staff_user_id, code_hash, attempts, expires_at FROM staff_login_otps
              WHERE id = ? AND purpose = ?`,
@@ -301,7 +301,7 @@ async function verifyOtpForPasswordSetup(
     if (!challenge) throw new Error("OTP_CHALLENGE_EXPIRED");
     if (!await verifyPassword(code, challenge.code_hash)) throw new Error("OTP_INVALID");
 
-    return withPostgresTransaction(async (transaction) => {
+    return withPrismaTransaction(async (transaction) => {
         const removed = await transaction.prepare(
             "DELETE FROM staff_login_otps WHERE id = ? AND code_hash = ? AND purpose = ?",
         ).run(challengeId, challenge.code_hash, purpose);
@@ -361,7 +361,7 @@ export async function setPasswordFromSetupToken(token: string, password: string)
     ).get(tokenHash, new Date().toISOString());
     if (!eligible) throw new Error("PASSWORD_SETUP_EXPIRED");
     const passwordHash = await hashPassword(password);
-    return withPostgresTransaction(async (transaction) => {
+    return withPrismaTransaction(async (transaction) => {
         const setup = await transaction.prepare(
             `SELECT staff_user_id, purpose FROM staff_password_setup_tokens
              WHERE token_hash = ? AND expires_at > ?`,
@@ -406,7 +406,7 @@ export async function loginAttemptIsLocked(username: string) {
 
 export async function recordFailedLogin(username: string) {
     const key = username.trim().toLocaleLowerCase();
-    await withPostgresTransaction(async (database) => {
+    await withPrismaTransaction(async (database) => {
         const row = await database.prepare(
             "SELECT failed_attempts, locked_until FROM staff_login_attempts WHERE username = ?",
         ).get(key) as {failed_attempts: number; locked_until: string | null} | undefined;
@@ -435,7 +435,7 @@ export async function setupInitialAdministrator(input: {
     phone: string;
 }) {
     const passwordHash = await hashPassword(input.password);
-    return withPostgresTransaction(async (database) => {
+    return withPrismaTransaction(async (database) => {
         const users = await database.prepare("SELECT count(*) AS count FROM staff_users").get() as {count: number};
         if (Number(users.count) !== 0) return null;
         const userId = randomUUID();

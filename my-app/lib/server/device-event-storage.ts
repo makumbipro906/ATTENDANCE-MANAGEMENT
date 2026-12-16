@@ -1,14 +1,14 @@
 import "server-only";
 
 import {randomUUID} from "node:crypto";
-import {withPostgresTransaction} from "@/lib/server/database";
+import {withPrismaTransaction} from "@/lib/server/database";
 import {schoolDate, type DeviceEvent} from "@/lib/server/attendance-event";
 import {getSmsSettings} from "@/lib/server/student-attendance-settings";
 
 type DeviceRow = {device_key: string; time_zone: string};
 
 export function recordDeviceEvent(event: DeviceEvent) {
-    return withPostgresTransaction(async (database) => {
+    return withPrismaTransaction(async (database) => {
         const device = await database.prepare(
             "SELECT device_key, time_zone FROM devices WHERE device_key = ? AND active = 1",
         ).get(event.deviceKey) as DeviceRow | undefined;
@@ -124,7 +124,7 @@ export function recordDeviceEvent(event: DeviceEvent) {
 }
 
 export async function claimSmsNotifications() {
-    return withPostgresTransaction(async (database) => {
+    return withPrismaTransaction(async (database) => {
         const messages = await database.prepare(
             `SELECT id, attempt_count FROM sms_notifications
              WHERE (

@@ -1,0 +1,17 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model SchoolYear {
+  id        String @id @db.VarChar(36)
+  year      Int    @unique
+  isCurrent Int    @default(0) @map("is_current") @db.SmallInt
+
+  @@map("school_years")
+}

@@ -8,7 +8,8 @@ npm install
 ## 2. Configure Environment Variables
 Copy my-app/.env.example to my-app/.env.local (never commit .env.local to Git) and configure:
 
-DATABASE_URL: Your Supabase transaction pooler URI (port 6543) with ?sslmode=verify-full.
+DATABASE_URL: Your Supabase transaction pooler URI (port 6543) with ?pgbouncer=true&sslmode=verify-full.
+DIRECT_URL: Your direct PostgreSQL URI with ?sslmode=verify-full and the bundled Supabase CA path.
 
 Note: If your database password contains special characters (@, #, $, %, &, etc.), URL-encode them (e.g., # → %23, @ → %40).
 
