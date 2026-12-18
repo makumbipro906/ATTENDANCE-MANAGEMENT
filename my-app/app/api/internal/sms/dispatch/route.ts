@@ -1,5 +1,5 @@
 import {hasValidSecret} from "@/lib/server/http-auth";
-import {query} from "@/lib/server/database";
+import {execute} from "@/lib/server/database";
 import {claimSmsNotifications} from "@/lib/server/device-event-storage";
 import {isYoolaSmsConfigured, sendYoolaSms} from "@/lib/server/yoola-sms";
 
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
                     message.message_body,
                     message.id,
                 );
-                await query(
+                await execute(
                     `UPDATE sms_notifications
                      SET status='submitted', provider_message_id=?, last_error=NULL, updated_at=CURRENT_TIMESTAMP
                      WHERE id=? AND status='processing'`,
@@ -40,7 +40,7 @@ export async function POST(request: Request) {
             } catch (error) {
                 const retryDelayMinutes = Math.min(60, 2 ** message.attempt_count);
                 const errorMessage = error instanceof Error ? error.message : "Yoola SMS request failed.";
-                await query(
+                await execute(
                     `UPDATE sms_notifications
                      SET status='failed', last_error=?, retry_after=?, updated_at=CURRENT_TIMESTAMP
                      WHERE id=? AND status='processing'`,

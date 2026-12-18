@@ -88,10 +88,18 @@ function createAuthLoader(request: NextRequest) {
     let pending: Promise<ProxyAuthState> | null = null;
     return () => {
         pending ??= (async () => {
-            const response = await fetch(new URL(PROXY_AUTH_PATH, request.url), {
-                headers: {cookie: request.headers.get("cookie") ?? ""},
-                cache: "no-store",
-            });
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 45_000);
+            let response: Response;
+            try {
+                response = await fetch(new URL(PROXY_AUTH_PATH, request.url), {
+                    headers: {cookie: request.headers.get("cookie") ?? ""},
+                    cache: "no-store",
+                    signal: controller.signal,
+                });
+            } finally {
+                clearTimeout(timeout);
+            }
             if (!response.ok) {
                 throw new Error(`The authentication route answered with status ${response.status}.`);
             }

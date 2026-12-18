@@ -12,7 +12,11 @@
     "check": "npm run check --workspace my-app"
   },
   "dependencies": {
+    "@prisma/client": "6.19.3",
     "@supabase/ssr": "^0.12.7",
-    "@supabase/supabase-js": "^2.118.0"
+    "@supabase/supabase-js": "^2.120.1"
+  },
+  "devDependencies": {
+    "prisma": "6.19.3"
   }
 }

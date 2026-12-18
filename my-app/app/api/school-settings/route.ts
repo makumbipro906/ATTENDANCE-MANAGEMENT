@@ -1,6 +1,6 @@
 import {connection} from "next/server";
 
-import {withPostgresTransaction} from "@/lib/server/database";
+import {withPrismaTransaction} from "@/lib/server/database";
 import {getSchoolSettings} from "@/lib/server/school-settings";
 import {isSchoolSettings, type SchoolSettings} from "@/lib/school-settings";
 
@@ -18,7 +18,7 @@ export async function GET() {
 }
 
 async function replaceRows(key: SettingKey, value: SchoolSettings[SettingKey]) {
-    await withPostgresTransaction(async (database) => {
+    await withPrismaTransaction(async (database) => {
         if (key === "years") {
             const years = value as SchoolSettings["years"];
             const upsert = database.prepare(

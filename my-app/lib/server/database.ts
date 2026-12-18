@@ -1,14 +1,17 @@
 import "server-only";
 
-import {readFileSync} from "node:fs";
-import {join} from "node:path";
-import {Pool, type PoolClient, type QueryResult, type QueryResultRow} from "pg";
+import {existsSync, readFileSync} from "node:fs";
+import {join, resolve} from "node:path";
+import {PrismaClient, type Prisma} from "@prisma/client";
 
 import {SYSTEM_PERMISSIONS} from "@/lib/system-permissions";
 
-export type DatabaseRow = QueryResultRow;
+export type DatabaseRow = Record<string, unknown>;
 export type SQLInputValue = string | number | boolean | null | Uint8Array;
-type QueryExecutor = (text: string, values: SQLInputValue[]) => Promise<QueryResult<DatabaseRow>>;
+type QueryMode = "query" | "execute";
+type QueryResult = {rows: DatabaseRow[]; rowCount: number};
+type QueryExecutor = (text: string, values: SQLInputValue[], mode: QueryMode) => Promise<QueryResult>;
+type PrismaRawClient = Pick<Prisma.TransactionClient, "$queryRawUnsafe" | "$executeRawUnsafe">;
 
 function postgresPlaceholders(sql: string) {
     let parameterIndex = 0;
@@ -46,7 +49,7 @@ function postgresPlaceholders(sql: string) {
     return {sql: result, parameterCount: parameterIndex};
 }
 
-export class PostgresDatabase {
+export class PrismaDatabase {
     constructor(private readonly execute: QueryExecutor) {}
 
     async query(sql: string, values: SQLInputValue[] = []) {
@@ -56,13 +59,22 @@ export class PostgresDatabase {
                 `SQL parameter count mismatch: expected ${normalized.parameterCount}, received ${values.length}.`,
             );
         }
-        return this.execute(normalized.sql, values.map((value) =>
-            value instanceof Uint8Array ? Buffer.from(value) : value,
-        ));
+        return this.execute(normalized.sql, values, "query");
     }
 
     async exec(sql: string) {
-        await this.execute(sql, []);
+        await this.execute(sql, [], "execute");
+    }
+
+    async run(sql: string, values: SQLInputValue[] = []) {
+        const normalized = postgresPlaceholders(sql);
+        if (values.length !== normalized.parameterCount) {
+            throw new Error(
+                `SQL parameter count mismatch: expected ${normalized.parameterCount}, received ${values.length}.`,
+            );
+        }
+        const result = await this.execute(normalized.sql, values, "execute");
+        return {changes: result.rowCount};
     }
 
     prepare(sql: string) {
@@ -73,97 +85,115 @@ export class PostgresDatabase {
                     `SQL parameter count mismatch: expected ${normalized.parameterCount}, received ${values.length}.`,
                 );
             }
-            return this.execute(normalized.sql, values.map((value) =>
-                value instanceof Uint8Array ? Buffer.from(value) : value,
-            ));
+            return this.execute(normalized.sql, values, "query");
+        };
+        const execute = (values: SQLInputValue[]) => {
+            if (values.length !== normalized.parameterCount) {
+                throw new Error(
+                    `SQL parameter count mismatch: expected ${normalized.parameterCount}, received ${values.length}.`,
+                );
+            }
+            return this.execute(normalized.sql, values, "execute");
         };
 
         return {
             all: async (...values: SQLInputValue[]) => (await query(values)).rows,
             get: async (...values: SQLInputValue[]) => (await query(values)).rows[0],
             run: async (...values: SQLInputValue[]) => {
-                const result = await query(values);
-                return {changes: result.rowCount ?? 0};
+                const result = await execute(values);
+                return {changes: result.rowCount};
             },
         };
     }
 }
 
 declare global {
-    var orchidPostgresPool: Pool | undefined;
-    var orchidPostgresInitialization: Promise<void> | undefined;
-    var orchidPostgresDatabase: PostgresDatabase | undefined;
+    var orchidPrismaClient: PrismaClient | undefined;
+    var orchidPrismaInitialization: Promise<void> | undefined;
+    var orchidPrismaDatabase: PrismaDatabase | undefined;
 }
 
-function getPool() {
-    if (globalThis.orchidPostgresPool) return globalThis.orchidPostgresPool;
+function getPrismaClient() {
+    if (globalThis.orchidPrismaClient) return globalThis.orchidPrismaClient;
 
-    const connectionString = process.env.DATABASE_URL;
-    if (!connectionString) {
+    const configuredUrl = process.env.DATABASE_URL;
+    if (!configuredUrl) {
         throw new Error("DATABASE_URL must contain the Supabase PostgreSQL connection string.");
     }
 
-    const databaseUrl = new URL(connectionString);
+    const databaseUrl = new URL(configuredUrl);
     if (databaseUrl.searchParams.get("sslmode") !== "verify-full") {
         throw new Error("DATABASE_URL must enable sslmode=verify-full.");
     }
-    databaseUrl.searchParams.delete("sslmode");
-    databaseUrl.searchParams.delete("sslrootcert");
+    const certificatePath = resolve(process.cwd(), "lib", "supabase", "prod-ca-2021.crt");
+    if (!existsSync(certificatePath)) {
+        throw new Error("The Supabase PostgreSQL root CA certificate is missing.");
+    }
+    const connectionLimit = Number(process.env.DATABASE_POOL_MAX ?? 5);
+    if (!Number.isInteger(connectionLimit) || connectionLimit < 1) {
+        throw new Error("DATABASE_POOL_MAX must be a positive integer.");
+    }
 
-    const pool = new Pool({
-        connectionString: databaseUrl.toString(),
-        ssl: {
-            ca: readFileSync(join(process.cwd(), "lib", "supabase", "prod-ca-2021.crt"), "utf8"),
-            rejectUnauthorized: true,
-        },
-        max: Number(process.env.DATABASE_POOL_MAX ?? 1),
-        idleTimeoutMillis: 30_000,
-        connectionTimeoutMillis: 10_000,
+    databaseUrl.searchParams.set("sslrootcert", certificatePath);
+    databaseUrl.searchParams.set("connection_limit", String(connectionLimit));
+    databaseUrl.searchParams.set("pool_timeout", "20");
+    globalThis.orchidPrismaClient = new PrismaClient({
+        datasources: {db: {url: databaseUrl.toString()}},
     });
-    pool.on("error", (error) => {
-        console.error("Unexpected idle PostgreSQL client error:", error);
-    });
-    globalThis.orchidPostgresPool = pool;
-    return pool;
+    return globalThis.orchidPrismaClient;
+}
+
+async function executeWithPrisma(
+    client: PrismaRawClient,
+    text: string,
+    values: SQLInputValue[],
+    mode: QueryMode,
+): Promise<QueryResult> {
+    if (mode === "execute") {
+        return {rows: [], rowCount: await client.$executeRawUnsafe(text, ...values)};
+    }
+    const rows = await client.$queryRawUnsafe<DatabaseRow[]>(text, ...values);
+    return {rows, rowCount: rows.length};
 }
 
 async function initializeDatabase() {
-    const pool = getPool();
-    if (!globalThis.orchidPostgresInitialization) {
-        globalThis.orchidPostgresInitialization = (async () => {
+    const prisma = getPrismaClient();
+    if (!globalThis.orchidPrismaInitialization) {
+        globalThis.orchidPrismaInitialization = (async () => {
             const migrations = [
                 readFileSync(join(process.cwd(), "database", "migrations", "001_initial_schema.sql"), "utf8"),
                 readFileSync(join(process.cwd(), "database", "migrations", "002_github_oauth.sql"), "utf8"),
             ];
             for (const migration of migrations) {
                 for (const statement of migration.split(/;\s*(?:\r?\n|$)/).filter((item) => item.trim())) {
-                    await pool.query(statement);
+                    await prisma.$executeRawUnsafe(statement);
                 }
             }
             for (const [index, permission] of SYSTEM_PERMISSIONS.entries()) {
-                await pool.query(
+                await prisma.$executeRawUnsafe(
                     `INSERT INTO permissions (id, permission_key, description)
                      VALUES ($1, $2, $3) ON CONFLICT (permission_key) DO NOTHING`,
-                    [`system-permission-${index + 1}`, permission.key, permission.description],
+                    `system-permission-${index + 1}`,
+                    permission.key,
+                    permission.description,
                 );
             }
         })().catch((error: unknown) => {
-            globalThis.orchidPostgresInitialization = undefined;
+            globalThis.orchidPrismaInitialization = undefined;
             throw error;
         });
     }
-    await globalThis.orchidPostgresInitialization;
-    return pool;
+    await globalThis.orchidPrismaInitialization;
 }
 
 export function getDatabase() {
-    if (!globalThis.orchidPostgresDatabase) {
-        globalThis.orchidPostgresDatabase = new PostgresDatabase(async (text, values) => {
-            const pool = await initializeDatabase();
-            return pool.query(text, values);
+    if (!globalThis.orchidPrismaDatabase) {
+        globalThis.orchidPrismaDatabase = new PrismaDatabase(async (text, values, mode) => {
+            await initializeDatabase();
+            return executeWithPrisma(getPrismaClient(), text, values, mode);
         });
     }
-    return globalThis.orchidPostgresDatabase;
+    return globalThis.orchidPrismaDatabase;
 }
 
 export async function query<T extends DatabaseRow = DatabaseRow>(
@@ -171,24 +201,21 @@ export async function query<T extends DatabaseRow = DatabaseRow>(
     values: SQLInputValue[] = [],
 ) {
     const result = await getDatabase().query(text, values);
-    return {rows: result.rows as T[], rowCount: result.rowCount ?? 0};
+    return {rows: result.rows as T[], rowCount: result.rowCount};
 }
 
-export async function withPostgresTransaction<T>(
-    work: (database: PostgresDatabase) => T | Promise<T>,
+export async function execute(text: string, values: SQLInputValue[] = []) {
+    return getDatabase().run(text, values);
+}
+
+export async function withPrismaTransaction<T>(
+    work: (database: PrismaDatabase) => T | Promise<T>,
 ): Promise<T> {
-    const pool = await initializeDatabase();
-    const client: PoolClient = await pool.connect();
-    try {
-        await client.query("BEGIN");
-        const database = new PostgresDatabase((text, values) => client.query(text, values));
-        const result = await work(database);
-        await client.query("COMMIT");
-        return result;
-    } catch (error) {
-        await client.query("ROLLBACK");
-        throw error;
-    } finally {
-        client.release();
-    }
+    await initializeDatabase();
+    return getPrismaClient().$transaction(
+        async (transactionClient) => work(new PrismaDatabase((text, values, mode) =>
+            executeWithPrisma(transactionClient, text, values, mode),
+        )),
+        {maxWait: 10_000, timeout: 30_000},
+    );
 }
